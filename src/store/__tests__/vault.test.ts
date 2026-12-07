@@ -1,16 +1,54 @@
 import { WrongPasswordError } from '@/crypto/errors';
 import { migrate } from '@/db/migrations';
 import { createMemoryDb } from '@/test-utils/nodeDb';
-import { createVaultStore } from '../createVaultStore';
+import type { Db } from '@/db/types';
+import type { BiometricVault } from '@/services/biometricTypes';
+import { createVaultStore, type VaultDeps } from '../createVaultStore';
+import { BiometricInvalidatedError, LockedOutError } from '../errors';
 
 const KDF = { iterations: 1000, minIterations: 1000 };
+
+/** Biometrik palsu: menyimpan DEK di memori. */
+function fakeBiometric(available = true) {
+  let stored: Uint8Array | null = null;
+  const flags = { available, cancelNext: false };
+  const bio = {
+    flags,
+    invalidate: () => (stored = null),
+    tamper: () => {
+      if (stored) stored = stored.map((b) => b ^ 1);
+    },
+    isAvailable: jest.fn(async () => flags.available),
+    saveDek: jest.fn(async (dek: Uint8Array) => {
+      stored = Uint8Array.from(dek);
+    }),
+    loadDek: jest.fn(async () => {
+      if (flags.cancelNext) {
+        flags.cancelNext = false;
+        throw new Error('User canceled');
+      }
+      return stored ? Uint8Array.from(stored) : null;
+    }),
+    clear: jest.fn(async () => {
+      stored = null;
+    }),
+  };
+  return bio satisfies BiometricVault;
+}
+
+const deps = (getDb: () => Promise<Db>, extra: Partial<VaultDeps> = {}): VaultDeps => ({
+  getDb,
+  biometric: fakeBiometric(),
+  kdf: KDF,
+  ...extra,
+});
 const PW = 'kuda-laut-biru';
 
 async function makeStore() {
   const db = createMemoryDb();
   await migrate(db);
   const getDb = async () => db;
-  return { db, getDb, store: createVaultStore({ getDb, kdf: KDF }) };
+  return { db, getDb, store: createVaultStore(deps(getDb)) };
 }
 
 describe('vault store', () => {
@@ -35,7 +73,7 @@ describe('vault store', () => {
     await expect(store.getState().setup('pendek', 'pendek')).rejects.toThrow(/minimal/);
     await expect(store.getState().setup(PW, PW + 'x')).rejects.toThrow(/tidak sama/);
     expect(store.getState().status).toBe('uninitialized');
-    const fresh = createVaultStore({ getDb, kdf: KDF });
+    const fresh = createVaultStore(deps(getDb));
     await fresh.getState().init();
     expect(fresh.getState().status).toBe('uninitialized');
   });
@@ -69,7 +107,7 @@ describe('vault store', () => {
     await store.getState().init();
     await store.getState().setup(PW, PW);
 
-    const reopened = createVaultStore({ getDb, kdf: KDF });
+    const reopened = createVaultStore(deps(getDb));
     await reopened.getState().init();
     expect(reopened.getState().status).toBe('locked');
 
@@ -82,12 +120,11 @@ describe('vault store', () => {
   });
 
   it('kegagalan membuka database → status error', async () => {
-    const store = createVaultStore({
-      getDb: async () => {
+    const store = createVaultStore(
+      deps(async () => {
         throw new Error('disk rusak');
-      },
-      kdf: KDF,
-    });
+      }),
+    );
     await store.getState().init();
     expect(store.getState()).toMatchObject({ status: 'error', error: 'disk rusak' });
   });
@@ -142,7 +179,7 @@ describe('vault store — entri', () => {
     await store.getState().deleteEntry(a.id);
     expect(store.getState().entries).toHaveLength(0);
 
-    const reopened = createVaultStore({ getDb, kdf: KDF });
+    const reopened = createVaultStore(deps(getDb));
     await reopened.getState().init();
     await reopened.getState().unlock(PW);
     expect(reopened.getState().entries).toHaveLength(0);
@@ -164,5 +201,179 @@ describe('vault store — entri', () => {
     await expect(store.getState().addEntry(fields('B'))).rejects.toThrow(/terkunci/);
     await expect(store.getState().updateEntry(a.id, fields('B'))).rejects.toThrow(/terkunci/);
     await expect(store.getState().deleteEntry(a.id)).rejects.toThrow(/terkunci/);
+  });
+});
+
+describe('vault store — batas percobaan password', () => {
+  async function lockedStore(clock: { t: number }) {
+    const db = createMemoryDb();
+    await migrate(db);
+    const getDb = async () => db;
+    const store = createVaultStore(deps(getDb, { now: () => clock.t }));
+    await store.getState().init();
+    await store.getState().setup(PW, PW);
+    store.getState().lock();
+    return { store, getDb };
+  }
+
+  it('4 kali salah tanpa jeda, ke-5 memicu jeda 30 detik', async () => {
+    const clock = { t: 1_000_000 };
+    const { store } = await lockedStore(clock);
+    for (let i = 1; i <= 4; i++) {
+      await expect(store.getState().unlock('salah')).rejects.toThrow(WrongPasswordError);
+      expect(store.getState().lockoutUntil).toBeNull();
+    }
+    await expect(store.getState().unlock('salah')).rejects.toThrow(WrongPasswordError);
+    expect(store.getState().failedAttempts).toBe(5);
+    expect(store.getState().lockoutUntil).toBe(clock.t + 30_000);
+  });
+
+  it('selama jeda, password benar pun ditolak tanpa menjalankan KDF', async () => {
+    const clock = { t: 1_000_000 };
+    const { store } = await lockedStore(clock);
+    for (let i = 0; i < 5; i++) await store.getState().unlock('salah').catch(() => {});
+    await expect(store.getState().unlock(PW)).rejects.toThrow(LockedOutError);
+    expect(store.getState().status).toBe('locked');
+
+    clock.t += 30_000;
+    await store.getState().unlock(PW);
+    expect(store.getState().status).toBe('unlocked');
+    expect(store.getState().failedAttempts).toBe(0);
+    expect(store.getState().lockoutUntil).toBeNull();
+  });
+
+  it('jeda berlipat ganda pada kegagalan berikutnya', async () => {
+    const clock = { t: 1_000_000 };
+    const { store } = await lockedStore(clock);
+    for (let i = 0; i < 5; i++) await store.getState().unlock('salah').catch(() => {});
+    clock.t = store.getState().lockoutUntil!;
+    await store.getState().unlock('salah').catch(() => {});
+    expect(store.getState().lockoutUntil).toBe(clock.t + 60_000);
+  });
+
+  it('hitungan percobaan tetap tersimpan setelah aplikasi dibuka ulang', async () => {
+    const clock = { t: 1_000_000 };
+    const { store, getDb } = await lockedStore(clock);
+    for (let i = 0; i < 5; i++) await store.getState().unlock('salah').catch(() => {});
+
+    const reopened = createVaultStore(deps(getDb, { now: () => clock.t }));
+    await reopened.getState().init();
+    expect(reopened.getState().failedAttempts).toBe(5);
+    await expect(reopened.getState().unlock(PW)).rejects.toThrow(LockedOutError);
+  });
+});
+
+describe('vault store — sidik jari', () => {
+  async function setupWithBio(bio = fakeBiometric()) {
+    const db = createMemoryDb();
+    await migrate(db);
+    const getDb = async () => db;
+    const store = createVaultStore(deps(getDb, { biometric: bio }));
+    await store.getState().init();
+    await store.getState().setup(PW, PW);
+    return { store, getDb, bio };
+  }
+
+  it('aktifkan lalu buka kunci dengan sidik jari', async () => {
+    const { store } = await setupWithBio();
+    await store.getState().addEntry({ title: 'A', username: '', password: 'x', url: '', notes: '' });
+    await store.getState().enableBiometric();
+    expect(store.getState().settings.biometricEnabled).toBe(true);
+
+    store.getState().lock();
+    await store.getState().unlockWithBiometric();
+    expect(store.getState().status).toBe('unlocked');
+    expect(store.getState().entries.map((e) => e.title)).toEqual(['A']);
+  });
+
+  it('pengaturan sidik jari tersimpan setelah aplikasi dibuka ulang', async () => {
+    const { store, getDb, bio } = await setupWithBio();
+    await store.getState().enableBiometric();
+    const reopened = createVaultStore(deps(getDb, { biometric: bio }));
+    await reopened.getState().init();
+    expect(reopened.getState().settings.biometricEnabled).toBe(true);
+    await reopened.getState().unlockWithBiometric();
+    expect(reopened.getState().status).toBe('unlocked');
+  });
+
+  it('tidak bisa diaktifkan jika HP tidak punya sidik jari', async () => {
+    const { store } = await setupWithBio(fakeBiometric(false));
+    await expect(store.getState().enableBiometric()).rejects.toThrow(/belum tersedia/);
+    expect(store.getState().settings.biometricEnabled).toBe(false);
+  });
+
+  it('pembatalan prompt: tetap terkunci, sidik jari tetap aktif', async () => {
+    const { store, bio } = await setupWithBio();
+    await store.getState().enableBiometric();
+    store.getState().lock();
+    bio.flags.cancelNext = true;
+    await expect(store.getState().unlockWithBiometric()).rejects.toThrow(/canceled/);
+    expect(store.getState().status).toBe('locked');
+    expect(store.getState().settings.biometricEnabled).toBe(true);
+  });
+
+  it('kunci tidak berlaku lagi (sidik jari berubah) → dinonaktifkan dengan pesan jelas', async () => {
+    const { store, bio } = await setupWithBio();
+    await store.getState().enableBiometric();
+    store.getState().lock();
+    bio.invalidate();
+    await expect(store.getState().unlockWithBiometric()).rejects.toThrow(BiometricInvalidatedError);
+    expect(store.getState().status).toBe('locked');
+    expect(store.getState().settings.biometricEnabled).toBe(false);
+  });
+
+  it('DEK yang salah dari penyimpanan biometrik ditolak (tidak membuka vault)', async () => {
+    const { store, bio } = await setupWithBio();
+    await store.getState().enableBiometric();
+    store.getState().lock();
+    bio.tamper();
+    await expect(store.getState().unlockWithBiometric()).rejects.toThrow(BiometricInvalidatedError);
+    expect(store.getState().status).toBe('locked');
+    expect(store.getState().dek).toBeNull();
+    expect(bio.clear).toHaveBeenCalled();
+  });
+
+  it('sidik jari yang berhasil mereset hitungan percobaan password', async () => {
+    const { store } = await setupWithBio();
+    await store.getState().enableBiometric();
+    store.getState().lock();
+    for (let i = 0; i < 5; i++) await store.getState().unlock('salah').catch(() => {});
+    expect(store.getState().lockoutUntil).not.toBeNull();
+    await store.getState().unlockWithBiometric();
+    expect(store.getState().status).toBe('unlocked');
+    expect(store.getState().failedAttempts).toBe(0);
+  });
+
+  it('nonaktifkan sidik jari menghapus DEK dari penyimpanan biometrik', async () => {
+    const { store, bio } = await setupWithBio();
+    await store.getState().enableBiometric();
+    await store.getState().disableBiometric();
+    expect(bio.clear).toHaveBeenCalled();
+    expect(store.getState().settings.biometricEnabled).toBe(false);
+  });
+
+  it('vault lama tanpa dek_check mendapatkannya saat unlock dengan password', async () => {
+    const { store, getDb, bio } = await setupWithBio();
+    const db = await getDb();
+    await db.runAsync("DELETE FROM meta WHERE key = 'dek_check'");
+    await store.getState().enableBiometric();
+    store.getState().lock();
+    await store.getState().unlock(PW);
+    store.getState().lock();
+    await store.getState().unlockWithBiometric();
+    expect(store.getState().status).toBe('unlocked');
+    expect(bio.loadDek).toHaveBeenCalled();
+  });
+});
+
+describe('vault store — pengaturan', () => {
+  it('menyimpan pengaturan auto-lock dan menolak nilai tidak dikenal', async () => {
+    const { store, getDb } = await makeStore();
+    await store.getState().init();
+    await store.getState().updateSettings({ autoLockMinutes: 15, backgroundLockSeconds: 30 });
+    await store.getState().updateSettings({ autoLockMinutes: 999 });
+    const reopened = createVaultStore(deps(getDb));
+    await reopened.getState().init();
+    expect(reopened.getState().settings).toMatchObject({ autoLockMinutes: 5, backgroundLockSeconds: 30 });
   });
 });

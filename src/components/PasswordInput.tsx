@@ -1,11 +1,12 @@
 import { useState, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { markActivity } from '@/services/autoLock';
 import { radius, spacing, useColors } from '@/theme';
 
 type Props = Omit<ComponentProps<typeof TextInput>, 'secureTextEntry'> & { label: string };
 
 /** Input password: tersembunyi secara default, tanpa autocorrect/saran keyboard. */
-export function PasswordInput({ label, style, ...rest }: Props) {
+export function PasswordInput({ label, style, onChangeText, ...rest }: Props) {
   const c = useColors();
   const [visible, setVisible] = useState(false);
   return (
@@ -24,6 +25,10 @@ export function PasswordInput({ label, style, ...rest }: Props) {
           textContentType="none"
           accessibilityLabel={label}
           {...rest}
+          onChangeText={(t) => {
+            markActivity();
+            onChangeText?.(t);
+          }}
         />
         <Pressable
           onPress={() => setVisible((v) => !v)}

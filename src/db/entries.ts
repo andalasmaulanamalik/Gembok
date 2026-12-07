@@ -123,3 +123,62 @@ export function searchEntries(entries: Entry[], query: string): Entry[] {
     [e.title, e.username, e.url].some((f) => f.toLocaleLowerCase('id').includes(q)),
   );
 }
+
+export type ImportMode = 'merge' | 'replace';
+export type ImportResult = { added: number; updated: number; skipped: number; removed: number };
+
+/**
+ * Masukkan entri dari backup (dienkripsi ulang dengan DEK vault ini, ID dipertahankan).
+ * - `merge`: entri baru ditambahkan; ID yang sama → yang `updatedAt`-nya lebih baru menang.
+ * - `replace`: semua entri lama dihapus, diganti isi backup.
+ * Seluruhnya dalam satu transaksi: gagal di tengah = tidak ada yang berubah.
+ */
+export async function importEntries(
+  db: Db,
+  dek: Uint8Array,
+  items: Entry[],
+  mode: ImportMode,
+): Promise<ImportResult> {
+  const result: ImportResult = { added: 0, updated: 0, skipped: 0, removed: 0 };
+  await db.withTransactionAsync(async () => {
+    if (mode === 'replace') {
+      const row = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM entries');
+      result.removed = row?.n ?? 0;
+      await db.runAsync('DELETE FROM entries');
+    }
+    for (const item of items) {
+      const { id, createdAt, updatedAt, ...rest } = item;
+      const fields: EntryFields = {
+        title: rest.title,
+        username: rest.username,
+        password: rest.password,
+        url: rest.url,
+        notes: rest.notes,
+      };
+      const existing =
+        mode === 'merge'
+          ? await db.getFirstAsync<{ updated_at: number }>('SELECT updated_at FROM entries WHERE id = ?', id)
+          : null;
+      if (existing && existing.updated_at >= updatedAt) {
+        result.skipped++;
+        continue;
+      }
+      const { iv, data } = encryptFields(dek, id, fields);
+      if (existing) {
+        await db.runAsync('UPDATE entries SET iv = ?, data = ?, updated_at = ? WHERE id = ?', iv, data, updatedAt, id);
+        result.updated++;
+      } else {
+        await db.runAsync(
+          'INSERT INTO entries (id, iv, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+          id,
+          iv,
+          data,
+          createdAt,
+          updatedAt,
+        );
+        result.added++;
+      }
+    }
+  });
+  return result;
+}

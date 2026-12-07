@@ -1,10 +1,11 @@
 import type { ComponentProps } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { markActivity } from '@/services/autoLock';
 import { radius, spacing, useColors } from '@/theme';
 
 type Props = ComponentProps<typeof TextInput> & { label: string };
 
-export function TextField({ label, style, multiline, ...rest }: Props) {
+export function TextField({ label, style, multiline, onChangeText, ...rest }: Props) {
   const c = useColors();
   return (
     <View style={styles.wrap}>
@@ -21,6 +22,10 @@ export function TextField({ label, style, multiline, ...rest }: Props) {
         multiline={multiline}
         textAlignVertical={multiline ? 'top' : 'center'}
         {...rest}
+        onChangeText={(t) => {
+          markActivity();
+          onChangeText?.(t);
+        }}
       />
     </View>
   );

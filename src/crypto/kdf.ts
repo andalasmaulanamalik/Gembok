@@ -10,6 +10,8 @@ export const SALT_LENGTH = 16;
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
 /** Batas bawah saat membaca parameter dari file/DB, supaya tidak bisa diturunkan diam-diam. */
 export const MIN_PBKDF2_ITERATIONS = 100_000;
+/** Batas atas agar file (mis. backup) yang dimanipulasi tidak bisa membuat aplikasi hang. */
+export const MAX_PBKDF2_ITERATIONS = 10_000_000;
 
 /**
  * Parameter KDF disimpan bersama data terenkripsi, sehingga algoritma/iterasi
@@ -32,10 +34,10 @@ export function assertValidKdfParams(params: KdfParams, opts: ValidateOptions = 
   if (params?.algo !== 'pbkdf2-sha256') {
     throw new UnsupportedFormatError(`Algoritma KDF tidak didukung: ${String(params?.algo)}`);
   }
-  if (!Number.isInteger(params.iterations) || params.iterations < min) {
+  if (!Number.isInteger(params.iterations) || params.iterations < min || params.iterations > MAX_PBKDF2_ITERATIONS) {
     throw new UnsupportedFormatError(`Jumlah iterasi KDF tidak valid: ${params.iterations}`);
   }
-  if (fromBase64(params.salt).length < SALT_LENGTH) {
+  if (typeof params.salt !== 'string' || fromBase64(params.salt).length < SALT_LENGTH) {
     throw new UnsupportedFormatError('Salt KDF terlalu pendek');
   }
 }

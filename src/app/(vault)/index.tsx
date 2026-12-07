@@ -1,10 +1,11 @@
 import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HeaderButton } from '@/components/HeaderButton';
 import { searchEntries, type Entry } from '@/db/entries';
+import { clipboardGuard } from '@/services/clipboard';
 import { useVault } from '@/store/vault';
 import { radius, spacing, useColors } from '@/theme';
 
@@ -15,13 +16,31 @@ export default function VaultHome() {
   const lock = useVault((s) => s.lock);
   const [query, setQuery] = useState('');
 
+  // Tinggi keyboard (0 jika tertutup): tombol + dan item terakhir diletakkan di atasnya.
+  const keyboardHeight = useKeyboardState((k) => (k.isVisible ? k.height : 0));
+  const bottomSpace = keyboardHeight > 0 ? keyboardHeight : insets.bottom;
+
   const visible = useMemo(() => searchEntries(entries, query), [entries, query]);
 
   return (
-    // Saat keyboard muncul (kolom cari fokus), area daftar mengecil sehingga
-    // item terakhir dan tombol + tetap berada di atas keyboard.
-    <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.flex}>
-      <Stack.Screen options={{ headerRight: () => <HeaderButton title="Kunci" onPress={lock} /> }} />
+    <View style={styles.flex}>
+      <Stack.Screen
+        options={{
+          headerRight: () => (
+            <View style={styles.headerActions}>
+              <HeaderButton title="Pengaturan" onPress={() => router.push('/settings')} />
+              <HeaderButton
+                title="Kunci"
+                onPress={() => {
+                  // Kunci manual: bersihkan juga password yang mungkin masih di clipboard.
+                  void clipboardGuard.clearNow();
+                  lock();
+                }}
+              />
+            </View>
+          ),
+        }}
+      />
 
       <View style={styles.searchWrap}>
         <TextInput
@@ -42,7 +61,7 @@ export default function VaultHome() {
         data={visible}
         keyExtractor={(e) => e.id}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 96 }]}
+        contentContainerStyle={[styles.list, { paddingBottom: bottomSpace + 96 }]}
         ItemSeparatorComponent={() => <View style={{ height: spacing.sm }} />}
         renderItem={({ item }) => <EntryRow entry={item} />}
         ListEmptyComponent={
@@ -60,12 +79,12 @@ export default function VaultHome() {
         onPress={() => router.push('/entry/edit')}
         style={({ pressed }) => [
           styles.fab,
-          { backgroundColor: c.primary, bottom: insets.bottom + 24, opacity: pressed ? 0.85 : 1 },
+          { backgroundColor: c.primary, bottom: bottomSpace + 24, opacity: pressed ? 0.85 : 1 },
         ]}
       >
         <Text style={[styles.fabText, { color: c.onPrimary }]}>+</Text>
       </Pressable>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -99,6 +118,7 @@ function EntryRow({ entry }: { entry: Entry }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  headerActions: { flexDirection: 'row', gap: spacing.md },
   searchWrap: { paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.sm },
   search: { minHeight: 46, borderWidth: 1, borderRadius: radius, paddingHorizontal: spacing.md, fontSize: 16 },
   list: { paddingHorizontal: spacing.md, paddingTop: spacing.xs },

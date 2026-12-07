@@ -7,28 +7,23 @@ import { spacing, useColors } from '@/theme';
 type Props = {
   children: ReactNode;
   centered?: boolean;
-  /** true jika layar punya header navigasi (header sudah menangani inset atas). */
-  withHeader?: boolean;
+  /** Warna latar khusus (mis. layar kunci yang gelap). */
+  background?: string;
+  gap?: number;
 };
 
 /**
- * Wadah layar berbasis form. Saat keyboard muncul, input yang fokus otomatis
- * digulir ke atas keyboard (beserta ruang untuk tombol di bawahnya), dan area
- * gulir diperpanjang setinggi keyboard sehingga semua isi tetap bisa dijangkau.
+ * Wadah layar. Saat keyboard muncul, input yang fokus digulir ke atas keyboard
+ * (dengan ruang untuk tombol di bawahnya) dan area gulir diperpanjang setinggi keyboard.
  */
-export function Screen({ children, centered, withHeader }: Props) {
+export function Screen({ children, centered, background, gap = 16 }: Props) {
   const c = useColors();
   return (
-    <SafeAreaView
-      style={[styles.flex, { backgroundColor: c.background }]}
-      edges={withHeader ? ['left', 'right', 'bottom'] : undefined}
-    >
+    <SafeAreaView style={[styles.flex, { backgroundColor: background ?? c.bg }]}>
       <KeyboardAwareScrollView
-        // "layout": ruang keyboard ikut dihitung dalam layout, sehingga konten
-        // yang di-tengahkan (layar Unlock) ikut naik di atas keyboard.
         mode="layout"
-        bottomOffset={KEYBOARD_GAP}
-        contentContainerStyle={[styles.content, centered && styles.centered]}
+        bottomOffset={96}
+        contentContainerStyle={[styles.content, { gap }, centered && styles.centered]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -38,11 +33,8 @@ export function Screen({ children, centered, withHeader }: Props) {
   );
 }
 
-/** Jarak antara input yang fokus dan keyboard — cukup untuk memperlihatkan tombol di bawahnya. */
-const KEYBOARD_GAP = 96;
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  content: { flexGrow: 1, padding: spacing.lg, gap: spacing.md },
+  content: { flexGrow: 1, paddingHorizontal: spacing.lg, paddingTop: 12, paddingBottom: 24 },
   centered: { justifyContent: 'center' },
 });

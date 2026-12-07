@@ -132,6 +132,8 @@ describe('vault store', () => {
 
 describe('vault store — entri', () => {
   const fields = (title: string, over = {}) => ({
+    profileId: '',
+    extras: [],
     title,
     username: 'user',
     password: 'pw-' + title,
@@ -276,7 +278,7 @@ describe('vault store — sidik jari', () => {
 
   it('aktifkan lalu buka kunci dengan sidik jari', async () => {
     const { store } = await setupWithBio();
-    await store.getState().addEntry({ title: 'A', username: '', password: 'x', url: '', notes: '' });
+    await store.getState().addEntry({ title: 'A', username: '', password: 'x', url: '', notes: '', profileId: '', extras: [] });
     await store.getState().enableBiometric();
     expect(store.getState().settings.biometricEnabled).toBe(true);
 

@@ -18,6 +18,8 @@ import { getSchemaVersion, LATEST_SCHEMA_VERSION, migrate } from '../migrations'
 const FAST = { iterations: 1000, minIterations: 1000 };
 
 const sample = (over: Partial<EntryFields> = {}): EntryFields => ({
+  profileId: 'p1',
+  extras: [],
   title: 'Gmail Pribadi',
   username: 'saya@gmail.com',
   password: 'S4ngat-R4hasia!',
@@ -99,7 +101,7 @@ describe('Entri terenkripsi', () => {
     const s = sample();
     await createEntry(db, dek, s);
     const dump = JSON.stringify(db.raw.prepare('SELECT * FROM entries').all());
-    for (const value of Object.values(s)) expect(dump).not.toContain(value);
+    for (const value of Object.values(s)) if (typeof value === 'string' && value) expect(dump).not.toContain(value);
     expect(dump).not.toContain('Gmail');
   });
 

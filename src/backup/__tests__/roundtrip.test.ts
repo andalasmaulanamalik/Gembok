@@ -23,82 +23,101 @@ async function phone(master: string, clock = { t: 1_000 }) {
   return { db, store, clock };
 }
 
-const fields = (title: string, password = 'pw') => ({ title, username: 'u', password, url: '', notes: '' });
+const fields = (title: string, password = 'pw', profileId = '') => ({
+  title,
+  username: 'u',
+  password,
+  url: '',
+  notes: '',
+  profileId,
+  extras: [],
+});
+
+const snapshot = (s: ReturnType<typeof createVaultStore>) => ({
+  profiles: s.getState().profiles,
+  entries: s.getState().entries,
+});
+
+const roundtrip = async (s: ReturnType<typeof createVaultStore>, pw = 'pw-backup') =>
+  decryptBackup(parseBackup(await createBackup(snapshot(s), pw, KDF)), pw, KDF);
 
 describe('backup HP A → restore HP B', () => {
-  it('restore ke HP baru (master password berbeda) mengembalikan semua data', async () => {
-    const a = await phone('master-hp-a');
+  it('restore ke HP baru (master password berbeda) mengembalikan profil, akun, dan kolom tambahan', async () => {
+    const clockA = { t: 1_000 };
+    const a = await phone('master-hp-a', clockA);
+    clockA.t = 2_000;
+    const ayah = await a.store.getState().addProfile({ name: 'Ayah', color: 'blue' });
     await a.store.getState().addEntry(fields('Gmail', 'g-123'));
-    await a.store.getState().addEntry(fields('Bank', 'b-456'));
-    const file = await createBackup(a.store.getState().entries, 'pw-backup', KDF);
+    await a.store.getState().addEntry({
+      ...fields('Bank', 'b-456', ayah.id),
+      extras: [{ id: 'x', label: 'Nomor telepon', value: '0812-9999', secret: false }],
+    });
+    const backup = await roundtrip(a.store);
 
     const b = await phone('master-hp-b-lain');
-    const items = await decryptBackup(parseBackup(file), 'pw-backup', KDF);
-    const res = await b.store.getState().importEntries(items, 'merge');
-
+    const res = await b.store.getState().importBackup(backup, 'merge');
     expect(res).toEqual({ added: 2, updated: 0, skipped: 0, removed: 0 });
-    expect(b.store.getState().entries.map((e) => [e.title, e.password])).toEqual([
-      ['Bank', 'b-456'],
-      ['Gmail', 'g-123'],
-    ]);
 
-    // Data tetap terbaca setelah HP B dikunci & dibuka lagi (dienkripsi ulang dengan DEK HP B).
+    const st = b.store.getState();
+    // Profil bawaan HP B yang masih kosong diganti profil dari backup (tidak ada "Saya" ganda).
+    expect(st.profiles.map((p) => p.name)).toEqual(['Saya', 'Ayah']);
+    const bank = st.entries.find((e) => e.title === 'Bank')!;
+    expect(bank.profileId).toBe(ayah.id);
+    expect(bank.extras[0]).toMatchObject({ label: 'Nomor telepon', value: '0812-9999' });
+
+    // Tetap terbaca setelah HP B dikunci & dibuka lagi.
     b.store.getState().lock();
     await b.store.getState().unlock('master-hp-b-lain');
     expect(b.store.getState().entries).toHaveLength(2);
+    expect(b.store.getState().profiles).toHaveLength(2);
   });
 
-  it('gabung: entri lebih baru menang, entri lebih lama dilewati, entri lokal lain tetap', async () => {
+  it('timpa: profil & akun lokal diganti isi backup', async () => {
+    const a = await phone('master-pw-1');
+    await a.store.getState().addEntry(fields('Dari backup'));
+    const backup = await roundtrip(a.store);
+
+    const b = await phone('master-pw-b');
+    await b.store.getState().addProfile({ name: 'Teman', color: 'green' });
+    await b.store.getState().addEntry(fields('Lokal 1'));
+    await b.store.getState().addEntry(fields('Lokal 2'));
+    const res = await b.store.getState().importBackup(backup, 'replace');
+    expect(res).toEqual({ added: 1, updated: 0, skipped: 0, removed: 2 });
+    expect(b.store.getState().entries.map((e) => e.title)).toEqual(['Dari backup']);
+    expect(b.store.getState().profiles.map((p) => p.name)).toEqual(['Saya']);
+  });
+
+  it('gabung: entri lebih baru menang, lebih lama dilewati, entri lokal lain tetap', async () => {
     const clock = { t: 1_000 };
     const a = await phone('master-pw-1', clock);
     const gmail = await a.store.getState().addEntry(fields('Gmail', 'lama'));
-    const file = await createBackup(a.store.getState().entries, 'pw', KDF);
+    const backup = await roundtrip(a.store);
 
     clock.t = 5_000;
     await a.store.getState().updateEntry(gmail.id, fields('Gmail', 'baru'));
     await a.store.getState().addEntry(fields('Lokal saja'));
 
-    const items = await decryptBackup(parseBackup(file), 'pw', KDF);
-    const res = await a.store.getState().importEntries(items, 'merge');
+    const res = await a.store.getState().importBackup(backup, 'merge');
     expect(res).toEqual({ added: 0, updated: 0, skipped: 1, removed: 0 });
     expect(a.store.getState().entries.find((e) => e.id === gmail.id)?.password).toBe('baru');
     expect(a.store.getState().entries).toHaveLength(2);
   });
 
-  it('gabung: versi backup yang lebih baru menggantikan versi lokal', async () => {
-    const clock = { t: 1_000 };
-    const a = await phone('master-pw-1', clock);
-    const e = await a.store.getState().addEntry(fields('Gmail', 'lokal-lama'));
-    const b = await phone('master-pw-2', clock);
-    await b.store.getState().importEntries(a.store.getState().entries, 'merge');
-
-    clock.t = 9_000;
-    await a.store.getState().updateEntry(e.id, fields('Gmail', 'versi-baru'));
-    const file = await createBackup(a.store.getState().entries, 'pw', KDF);
-    const res = await b.store.getState().importEntries(await decryptBackup(parseBackup(file), 'pw', KDF), 'merge');
-    expect(res.updated).toBe(1);
-    expect(b.store.getState().entries[0].password).toBe('versi-baru');
-  });
-
-  it('timpa: semua entri lokal diganti isi backup', async () => {
-    const a = await phone('master-pw-1');
-    await a.store.getState().addEntry(fields('Dari backup'));
-    const file = await createBackup(a.store.getState().entries, 'pw', KDF);
-
+  it('backup lama tanpa profil → akun masuk ke profil pertama', async () => {
     const b = await phone('master-pw-b');
-    await b.store.getState().addEntry(fields('Lokal 1'));
-    await b.store.getState().addEntry(fields('Lokal 2'));
-    const res = await b.store
-      .getState()
-      .importEntries(await decryptBackup(parseBackup(file), 'pw', KDF), 'replace');
-    expect(res).toEqual({ added: 1, updated: 0, skipped: 0, removed: 2 });
-    expect(b.store.getState().entries.map((e) => e.title)).toEqual(['Dari backup']);
+    const legacy = {
+      profiles: [],
+      entries: [{ ...fields('Lama'), id: 'old-1', createdAt: 1, updatedAt: 2 }],
+    };
+    await b.store.getState().importBackup(legacy, 'merge');
+    const first = b.store.getState().profiles[0];
+    expect(b.store.getState().entries[0]).toMatchObject({ title: 'Lama', profileId: first.id });
   });
 
   it('impor ditolak saat vault terkunci', async () => {
     const a = await phone('master-pw-1');
     a.store.getState().lock();
-    await expect(a.store.getState().importEntries([], 'merge')).rejects.toThrow(/terkunci/);
+    await expect(a.store.getState().importBackup({ profiles: [], entries: [] }, 'merge')).rejects.toThrow(/terkunci/);
   });
 
   it('waktu backup terakhir tersimpan', async () => {

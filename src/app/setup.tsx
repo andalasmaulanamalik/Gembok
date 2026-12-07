@@ -1,10 +1,13 @@
 import { useRef, useState, type ComponentRef } from 'react';
-import { StyleSheet, Text, TextInput } from 'react-native';
+import { StyleSheet, TextInput, View } from 'react-native';
 import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
+import { Field } from '@/components/Field';
+import { Icon } from '@/components/Icon';
 import { Notice } from '@/components/Notice';
-import { PasswordInput } from '@/components/PasswordInput';
+import { PasswordField } from '@/components/PasswordField';
 import { Screen } from '@/components/Screen';
+import { Txt } from '@/components/Txt';
 import { useVault } from '@/store/vault';
 import { useColors } from '@/theme';
 import { MIN_MASTER_PASSWORD_LENGTH, validateNewMasterPassword } from '@/utils/passwordPolicy';
@@ -20,6 +23,8 @@ export default function SetupScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const matches = confirm.length > 0 && confirm === password;
+
   const submit = async () => {
     const problem = validateNewMasterPassword(password, confirm);
     if (problem) return setError(problem);
@@ -28,63 +33,87 @@ export default function SetupScreen() {
     setBusy(true);
     try {
       await setup(password, confirm);
-      // Guard di root layout otomatis berpindah ke vault.
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Gagal membuat vault');
+      setError(e instanceof Error ? e.message : 'Gagal membuat brankas');
       setBusy(false);
     }
   };
 
   return (
-    <Screen>
-      <Text style={[styles.title, { color: c.text }]}>Selamat datang di Gembok</Text>
-      <Text style={[styles.body, { color: c.textMuted }]}>
-        Buat master password untuk mengunci semua akunmu. Data disimpan terenkripsi hanya di HP ini.
-      </Text>
+    <Screen gap={20}>
+      <View style={[styles.emblem, { backgroundColor: c.primary === c.accent ? c.surface : c.primary }]}>
+        <Icon name="lock" size={30} color={c.accent} />
+      </View>
+      <View style={styles.intro}>
+        <Txt size={28} weight={800} style={styles.title}>
+          Amankan semua akunmu
+        </Txt>
+        <Txt size={15} muted>
+          Satu master password untuk membuka Gembok. Semua data dienkripsi dan hanya tersimpan di HP ini.
+        </Txt>
+      </View>
 
-      <PasswordInput
-        label="Master password"
-        placeholder={`Minimal ${MIN_MASTER_PASSWORD_LENGTH} karakter`}
-        value={password}
-        onChangeText={setPassword}
-        editable={!busy}
-        returnKeyType="next"
-        onSubmitEditing={() => confirmRef.current?.focus()}
-        submitBehavior="submit"
-        autoFocus
-      />
-      <PasswordInput
+      <View style={styles.group}>
+        <PasswordField
+          label="Master password"
+          placeholder={`Minimal ${MIN_MASTER_PASSWORD_LENGTH} karakter`}
+          value={password}
+          onChangeText={setPassword}
+          editable={!busy}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => confirmRef.current?.focus()}
+          showStrength
+          autoFocus
+        />
+      </View>
+      <Field
         ref={confirmRef}
         label="Ulangi master password"
         value={confirm}
         onChangeText={setConfirm}
         editable={!busy}
+        secureTextEntry
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="off"
+        importantForAutofill="no"
         returnKeyType="done"
         onSubmitEditing={submit}
+        right={
+          matches ? (
+            <View style={styles.check} accessibilityLabel="Password cocok">
+              <Icon name="check" size={20} color={c.success} />
+            </View>
+          ) : undefined
+        }
       />
 
       <Notice
         tone="warning"
-        text="Master password tidak disimpan di mana pun. Jika lupa, data TIDAK BISA dipulihkan oleh siapa pun. Catat di tempat fisik yang aman."
+        title="Tidak bisa dipulihkan."
+        text="Master password tidak disimpan di mana pun. Catat di tempat fisik yang aman."
       />
-      <Checkbox
-        checked={understood}
-        onChange={setUnderstood}
-        label="Saya paham: lupa master password berarti semua data hilang."
-      />
+      <Checkbox checked={understood} onChange={setUnderstood} label="Saya paham: lupa master password berarti semua data hilang." />
 
       {error && <Notice tone="error" text={error} />}
 
-      <Button title="Buat vault" onPress={submit} loading={busy} />
+      <View style={styles.spacer} />
+      <Button title="Buat brankas" onPress={submit} loading={busy} />
       {busy && (
-        <Text style={[styles.hint, { color: c.textMuted }]}>Mengamankan kunci… ini bisa memakan beberapa detik.</Text>
+        <Txt size={13} muted center>
+          Mengamankan kunci… ini bisa memakan beberapa detik.
+        </Txt>
       )}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  title: { fontSize: 26, fontWeight: '700', marginTop: 24 },
-  body: { fontSize: 15, lineHeight: 22 },
-  hint: { fontSize: 13, textAlign: 'center' },
+  emblem: { width: 64, height: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginTop: 24 },
+  intro: { gap: 8 },
+  title: { letterSpacing: -0.5, lineHeight: 34 },
+  group: { gap: 6 },
+  check: { width: 40, alignItems: 'center' },
+  spacer: { flexGrow: 1 },
 });

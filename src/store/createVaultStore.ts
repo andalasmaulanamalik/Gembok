@@ -5,6 +5,8 @@ import { DecryptionError, WrongPasswordError } from '@/crypto/errors';
 import { createVaultKeys, unwrapDek } from '@/crypto/keys';
 import * as Entries from '@/db/entries';
 import type { Entry, EntryFields, ImportMode, ImportResult } from '@/db/entries';
+import * as Profiles from '@/db/profiles';
+import type { Profile, ProfileFields } from '@/db/profiles';
 import {
   getDekCheck,
   getLastBackupAt,
@@ -33,6 +35,8 @@ export type VaultState = {
   dek: Uint8Array | null;
   /** Entri terdekripsi (terurut berdasarkan judul). Kosong saat terkunci. */
   entries: Entry[];
+  /** Profil terdekripsi (Saya, Pacar, …), urut sesuai waktu dibuat. Kosong saat terkunci. */
+  profiles: Profile[];
   settings: Settings;
   failedAttempts: number;
   /** Waktu (ms) sampai percobaan password boleh dilakukan lagi. */
@@ -52,8 +56,13 @@ export type VaultState = {
   updateEntry: (id: string, fields: EntryFields) => Promise<Entry>;
   deleteEntry: (id: string) => Promise<void>;
 
-  /** Masukkan entri hasil dekripsi file backup. */
-  importEntries: (items: Entry[], mode: ImportMode) => Promise<ImportResult>;
+  addProfile: (fields: ProfileFields) => Promise<Profile>;
+  updateProfile: (id: string, fields: ProfileFields) => Promise<Profile>;
+  /** Hapus profil beserta semua akunnya. Profil terakhir tidak bisa dihapus. */
+  deleteProfile: (id: string) => Promise<void>;
+
+  /** Masukkan profil & entri hasil dekripsi file backup. */
+  importBackup: (contents: { profiles: Profile[]; entries: Entry[] }, mode: ImportMode) => Promise<ImportResult>;
   /** Catat bahwa backup baru saja diekspor. */
   markBackupDone: () => Promise<void>;
 
@@ -94,11 +103,29 @@ export function createVaultStore(deps: VaultDeps) {
       set({ failedAttempts: 0, lockoutUntil: null });
     };
 
-    /** Muat entri lalu buka vault. DEK dihapus jika gagal atau vault berubah status di tengah jalan. */
+    /**
+     * Pastikan ada minimal satu profil ("Saya") dan setiap entri punya profil yang valid.
+     * Entri dari versi sebelum fitur profil otomatis masuk ke profil pertama.
+     */
+    const ensureProfiles = async (db: Db, dek: Uint8Array, profiles: Profile[], entries: Entry[]) => {
+      if (profiles.length === 0) {
+        profiles = [await Profiles.createProfile(db, dek, Profiles.DEFAULT_PROFILE, now())];
+      }
+      const valid = new Set(profiles.map((p) => p.id));
+      entries = await Entries.assignOrphans(db, dek, entries, valid, profiles[0].id);
+      return { profiles, entries };
+    };
+
+    /** Muat profil & entri lalu buka vault. DEK dihapus jika gagal atau vault berubah status di tengah jalan. */
     const openVault = async (db: Db, dek: Uint8Array) => {
-      let entries: Entry[];
+      let data: { profiles: Profile[]; entries: Entry[] };
       try {
-        entries = await Entries.listEntries(db, dek);
+        data = await ensureProfiles(
+          db,
+          dek,
+          await Profiles.listProfiles(db, dek),
+          await Entries.listEntries(db, dek),
+        );
       } catch (e) {
         wipe(dek);
         throw e;
@@ -107,13 +134,18 @@ export function createVaultStore(deps: VaultDeps) {
         wipe(dek);
         return;
       }
-      set({ status: 'unlocked', dek, entries });
+      set({ status: 'unlocked', dek, ...data });
+    };
+
+    const requireProfile = (profileId: string) => {
+      if (!get().profiles.some((p) => p.id === profileId)) throw new Error('Profil tidak ditemukan');
     };
 
     return {
       status: 'loading',
       dek: null,
       entries: [],
+      profiles: [],
       settings: DEFAULT_SETTINGS,
       failedAttempts: 0,
       lockoutUntil: null,
@@ -151,7 +183,8 @@ export function createVaultStore(deps: VaultDeps) {
         const { dek, wrapped } = await createVaultKeys(password, deps.kdf);
         await saveDekCheck(db, seal(dek, DEK_CHECK_PLAINTEXT, DEK_CHECK_AAD));
         await saveWrappedKey(db, wrapped);
-        set({ status: 'unlocked', dek, entries: [] });
+        const profile = await Profiles.createProfile(db, dek, Profiles.DEFAULT_PROFILE, now());
+        set({ status: 'unlocked', dek, entries: [], profiles: [profile] });
       },
 
       async unlock(password) {
@@ -213,13 +246,16 @@ export function createVaultStore(deps: VaultDeps) {
         const { status, dek } = get();
         if (status !== 'unlocked') return;
         wipe(dek);
-        set({ status: 'locked', dek: null, entries: [] });
+        set({ status: 'locked', dek: null, entries: [], profiles: [] });
       },
 
       async addEntry(fields) {
         const dek = requireDek();
+        // Tanpa profil eksplisit → profil pertama (mis. "Saya").
+        const clean = Entries.normalizeFields({ ...fields, profileId: fields.profileId || get().profiles[0]?.id || '' });
+        requireProfile(clean.profileId);
         const db = await deps.getDb();
-        const entry = await Entries.createEntry(db, dek, Entries.normalizeFields(fields), now());
+        const entry = await Entries.createEntry(db, dek, clean, now());
         set({ entries: Entries.sortEntries([...get().entries, entry]) });
         return entry;
       },
@@ -228,7 +264,8 @@ export function createVaultStore(deps: VaultDeps) {
         const dek = requireDek();
         const existing = get().entries.find((e) => e.id === id);
         if (!existing) throw new Error('Entri tidak ditemukan');
-        const clean = Entries.normalizeFields(fields);
+        const clean = Entries.normalizeFields({ ...fields, profileId: fields.profileId || existing.profileId });
+        requireProfile(clean.profileId);
         const ts = now();
         const db = await deps.getDb();
         await Entries.updateEntry(db, dek, id, clean, ts);
@@ -244,11 +281,76 @@ export function createVaultStore(deps: VaultDeps) {
         set({ entries: get().entries.filter((e) => e.id !== id) });
       },
 
-      async importEntries(items, mode) {
+      async addProfile(fields) {
         const dek = requireDek();
         const db = await deps.getDb();
-        const result = await Entries.importEntries(db, dek, items, mode);
-        set({ entries: await Entries.listEntries(db, dek) });
+        const profile = await Profiles.createProfile(db, dek, Profiles.normalizeProfile(fields), now());
+        set({ profiles: Profiles.sortProfiles([...get().profiles, profile]) });
+        return profile;
+      },
+
+      async updateProfile(id, fields) {
+        const dek = requireDek();
+        const existing = get().profiles.find((p) => p.id === id);
+        if (!existing) throw new Error('Profil tidak ditemukan');
+        const clean = Profiles.normalizeProfile(fields);
+        const ts = now();
+        await Profiles.updateProfile(await deps.getDb(), dek, id, clean, ts);
+        const updated: Profile = { ...existing, ...clean, updatedAt: ts };
+        set({ profiles: get().profiles.map((p) => (p.id === id ? updated : p)) });
+        return updated;
+      },
+
+      async deleteProfile(id) {
+        requireDek();
+        const { profiles, entries } = get();
+        if (!profiles.some((p) => p.id === id)) throw new Error('Profil tidak ditemukan');
+        if (profiles.length <= 1) throw new Error('Minimal harus ada satu profil');
+        const owned = entries.filter((e) => e.profileId === id).map((e) => e.id);
+        const db = await deps.getDb();
+        await db.withTransactionAsync(async () => {
+          await Entries.deleteEntriesOfProfile(db, owned);
+          await Profiles.deleteProfile(db, id);
+        });
+        set({
+          profiles: get().profiles.filter((p) => p.id !== id),
+          entries: get().entries.filter((e) => e.profileId !== id),
+        });
+      },
+
+      async importBackup(contents, mode) {
+        const dek = requireDek();
+        const db = await deps.getDb();
+        let result!: ImportResult;
+        // Restore ke HP baru: profil bawaan yang masih kosong diganti profil dari backup,
+        // supaya tidak muncul dua profil "Saya".
+        const local = get();
+        const emptyDefault =
+          mode === 'merge' &&
+          contents.profiles.length > 0 &&
+          local.profiles.length === 1 &&
+          local.entries.length === 0 &&
+          !contents.profiles.some((p) => p.id === local.profiles[0].id)
+            ? local.profiles[0].id
+            : null;
+        await db.withTransactionAsync(async () => {
+          if (emptyDefault) await Profiles.deleteProfile(db, emptyDefault);
+          await Profiles.importProfiles(db, dek, contents.profiles, mode);
+          let profiles = await Profiles.listProfiles(db, dek);
+          if (profiles.length === 0) {
+            profiles = [await Profiles.createProfile(db, dek, Profiles.DEFAULT_PROFILE, now())];
+          }
+          const valid = new Set(profiles.map((p) => p.id));
+          // Backup lama (tanpa profil) → masuk ke profil pertama.
+          result = await Entries.importEntries(db, dek, contents.entries, mode, profiles[0].id, valid, true);
+        });
+        const data = await ensureProfiles(
+          db,
+          dek,
+          await Profiles.listProfiles(db, dek),
+          await Entries.listEntries(db, dek),
+        );
+        set(data);
         return result;
       },
 

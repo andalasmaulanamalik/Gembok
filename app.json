@@ -7,7 +7,9 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
-    "platforms": ["android"],
+    "platforms": [
+      "android"
+    ],
     "android": {
       "package": "com.gembok.app",
       "allowBackup": false,
@@ -25,7 +27,8 @@
       "expo-secure-store",
       "expo-sharing",
       "expo-build-properties",
-      "react-native-quick-crypto"
+      "react-native-quick-crypto",
+      "expo-font"
     ],
     "experiments": {
       "typedRoutes": true

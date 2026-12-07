@@ -2,7 +2,8 @@ import { open, seal, type Sealed } from '@/crypto/aes';
 import { utf8Decode, utf8Encode, wipe } from '@/crypto/encoding';
 import { DecryptionError, UnsupportedFormatError } from '@/crypto/errors';
 import { assertValidKdfParams, createKdfParams, deriveKey, type KdfParams } from '@/crypto/kdf';
-import type { Entry } from '@/db/entries';
+import { toEntryFields, type Entry } from '@/db/entries';
+import { sanitizeProfileFields, type Profile } from '@/db/profiles';
 
 /**
  * Format file backup Gembok (.gembok):
@@ -32,7 +33,10 @@ export type BackupFile = {
 
 export type BackupEntry = Entry;
 
-type Payload = { v: 1; entries: BackupEntry[] };
+/** Isi backup terdekripsi. Backup v1 (sebelum ada profil) → `profiles` kosong. */
+export type BackupContents = { profiles: Profile[]; entries: BackupEntry[] };
+
+type Payload = { v: 1 | 2; profiles?: Profile[]; entries: BackupEntry[] };
 
 export type BackupOptions = { iterations?: number; minIterations?: number; now?: () => Date };
 
@@ -43,20 +47,28 @@ export class BackupPasswordError extends Error {
   }
 }
 
-/** Buat isi file backup (string JSON) dari daftar entri terdekripsi. */
-export async function createBackup(entries: Entry[], password: string, opts: BackupOptions = {}): Promise<string> {
+/** Buat isi file backup (string JSON) dari profil & entri terdekripsi. */
+export async function createBackup(
+  contents: BackupContents,
+  password: string,
+  opts: BackupOptions = {},
+): Promise<string> {
+  const { profiles, entries } = contents;
   const kdf = createKdfParams(opts.iterations);
   const key = await deriveKey(password, kdf, { minIterations: opts.minIterations });
   try {
     const payload: Payload = {
-      v: 1,
+      v: 2,
+      profiles: profiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+      })),
       entries: entries.map((e) => ({
+        ...toEntryFields(e),
         id: e.id,
-        title: e.title,
-        username: e.username,
-        password: e.password,
-        url: e.url,
-        notes: e.notes,
         createdAt: e.createdAt,
         updatedAt: e.updatedAt,
       })),
@@ -96,7 +108,6 @@ export function parseBackup(text: string): BackupFile {
   return f as BackupFile;
 }
 
-const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
 /** Dekripsi backup dengan password backup. Melempar BackupPasswordError jika salah. */
@@ -104,7 +115,7 @@ export async function decryptBackup(
   file: BackupFile,
   password: string,
   opts: BackupOptions = {},
-): Promise<BackupEntry[]> {
+): Promise<BackupContents> {
   assertValidKdfParams(file.kdf, { minIterations: opts.minIterations });
   const key = await deriveKey(password, file.kdf, { minIterations: opts.minIterations });
   let plain: Uint8Array;
@@ -126,21 +137,26 @@ export async function decryptBackup(
   if (!Array.isArray(payload.entries)) throw new UnsupportedFormatError('Isi backup rusak');
 
   const now = Date.now();
-  return payload.entries
-    .filter((e) => e && typeof e === 'object' && typeof e.id === 'string' && e.id.length > 0)
-    .map((e) => {
-      const createdAt = num(e.createdAt, now);
-      return {
-        id: e.id,
-        title: str(e.title).trim() || '(tanpa judul)',
-        username: str(e.username),
-        password: str(e.password),
-        url: str(e.url),
-        notes: str(e.notes),
-        createdAt,
-        updatedAt: num(e.updatedAt, createdAt),
-      };
-    });
+  const hasId = (x: unknown): x is { id: string } & Record<string, unknown> =>
+    !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string' && (x as { id: string }).id.length > 0;
+
+  const profiles: Profile[] = (Array.isArray(payload.profiles) ? payload.profiles : []).filter(hasId).map((p) => {
+    const createdAt = num(p.createdAt, now);
+    return { ...sanitizeProfileFields(p), id: p.id, createdAt, updatedAt: num(p.updatedAt, createdAt) };
+  });
+
+  const entries: BackupEntry[] = payload.entries.filter(hasId).map((e) => {
+    const createdAt = num(e.createdAt, now);
+    const fields = toEntryFields(e);
+    return {
+      ...fields,
+      title: fields.title.trim() || '(tanpa judul)',
+      id: e.id,
+      createdAt,
+      updatedAt: num(e.updatedAt, createdAt),
+    };
+  });
+  return { profiles, entries };
 }
 
 /** Nama file yang disarankan, mis. gembok-backup-2026-12-07.gembok */

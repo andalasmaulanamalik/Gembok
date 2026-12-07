@@ -1,25 +1,27 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Alert, StyleSheet, Text } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { isCancel, pickBackupFile } from '@/backup/files';
-import { BackupPasswordError, decryptBackup, parseBackup, type BackupFile } from '@/backup/format';
+import { BackupPasswordError, decryptBackup, parseBackup, type BackupContents, type BackupFile } from '@/backup/format';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { Group, Row } from '@/components/Group';
 import { Notice } from '@/components/Notice';
-import { PasswordInput } from '@/components/PasswordInput';
+import { PasswordField } from '@/components/PasswordField';
 import { Screen } from '@/components/Screen';
-import type { Entry, ImportMode, ImportResult } from '@/db/entries';
+import { TopBar } from '@/components/TopBar';
+import { Txt } from '@/components/Txt';
+import type { ImportMode, ImportResult } from '@/db/entries';
 import { useVault } from '@/store/vault';
 import { useColors } from '@/theme';
 
 export default function ImportBackupScreen() {
   const c = useColors();
   const localCount = useVault((s) => s.entries.length);
-  const importEntries = useVault((s) => s.importEntries);
+  const importBackup = useVault((s) => s.importBackup);
 
   const [file, setFile] = useState<{ name: string; backup: BackupFile } | null>(null);
   const [password, setPassword] = useState('');
-  const [items, setItems] = useState<Entry[] | null>(null);
+  const [contents, setContents] = useState<BackupContents | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,7 +32,7 @@ export default function ImportBackupScreen() {
       const picked = await pickBackupFile();
       if (!picked) return;
       setFile({ name: picked.name, backup: parseBackup(picked.text) });
-      setItems(null);
+      setContents(null);
       setPassword('');
     } catch (e) {
       if (!isCancel(e)) setError(e instanceof Error ? e.message : 'Gagal membaca file');
@@ -42,7 +44,7 @@ export default function ImportBackupScreen() {
     setError(null);
     setBusy(true);
     try {
-      setItems(await decryptBackup(file.backup, password));
+      setContents(await decryptBackup(file.backup, password));
     } catch (e) {
       setError(e instanceof BackupPasswordError ? e.message : e instanceof Error ? e.message : 'Gagal membuka backup');
     } finally {
@@ -51,10 +53,10 @@ export default function ImportBackupScreen() {
   };
 
   const apply = async (mode: ImportMode) => {
-    if (!items) return;
+    if (!contents) return;
     setBusy(true);
     try {
-      setResult(await importEntries(items, mode));
+      setResult(await importBackup(contents, mode));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Gagal memulihkan backup');
     } finally {
@@ -65,7 +67,7 @@ export default function ImportBackupScreen() {
   const confirmReplace = () =>
     Alert.alert(
       'Timpa semua akun?',
-      `${localCount} akun di HP ini akan dihapus dan diganti ${items?.length ?? 0} akun dari backup. Tidak bisa dibatalkan.`,
+      `${localCount} akun dan semua profil di HP ini akan dihapus dan diganti isi backup (${contents?.entries.length ?? 0} akun). Tidak bisa dibatalkan.`,
       [
         { text: 'Batal', style: 'cancel' },
         { text: 'Timpa', style: 'destructive', onPress: () => void apply('replace') },
@@ -74,47 +76,49 @@ export default function ImportBackupScreen() {
 
   if (result) {
     return (
-      <Screen withHeader>
+      <Screen gap={18}>
+        <TopBar title="Impor backup" />
         <Notice
-          tone="warning"
+          tone="success"
+          title="Backup berhasil dipulihkan."
           text={[
-            'Backup berhasil dipulihkan.',
             `${result.added} akun ditambahkan`,
             result.updated ? `${result.updated} akun diperbarui` : null,
             result.skipped ? `${result.skipped} akun dilewati (sudah ada di HP, versi backup tidak lebih baru)` : null,
             result.removed ? `${result.removed} akun lama dihapus` : null,
           ]
             .filter(Boolean)
-            .join('\n• ')}
+            .join(' · ')}
         />
-        <Button title="Selesai" onPress={() => router.back()} />
+        <Button title="Selesai" onPress={() => router.dismissTo('/')} />
       </Screen>
     );
   }
 
   return (
-    <Screen withHeader>
-      <Text style={[styles.body, { color: c.textMuted }]}>
-        Pulihkan akun dari file backup Gembok (.gembok), misalnya dari HP lama.
-      </Text>
+    <Screen gap={18}>
+      <TopBar title="Impor backup" />
+      <Txt size={15} muted>
+        Pulihkan profil dan akun dari file backup Gembok (.gembok), misalnya dari HP lama.
+      </Txt>
 
-      <Card title="1. File backup">
+      <Group title="1. File backup">
         {file ? (
-          <Text style={[styles.body, { color: c.text }]}>
-            {file.name}
-            {'\n'}
-            <Text style={{ color: c.textMuted }}>Dibuat {formatDate(file.backup.createdAt)}</Text>
-          </Text>
+          <Row icon="file-text" title={file.name} subtitle={`Dibuat ${formatDate(file.backup.createdAt)}`} onPress={pick} />
         ) : (
-          <Text style={[styles.body, { color: c.textMuted }]}>Belum ada file dipilih.</Text>
+          <Row icon="folder" title="Pilih file backup" subtitle="Dari folder HP atau Google Drive" onPress={pick} />
         )}
-        <Button title={file ? 'Pilih file lain' : 'Pilih file backup'} variant="secondary" onPress={pick} disabled={busy} />
-      </Card>
+      </Group>
 
-      {file && !items && (
-        <Card title="2. Password backup">
-          <PasswordInput
+      {file && !contents && (
+        <View style={styles.block}>
+          <Txt size={12} weight={700} color={c.textFaint} style={styles.caps}>
+            2. PASSWORD BACKUP
+          </Txt>
+          <PasswordField
             label="Password backup"
+            hideLabel
+            placeholder="Password backup"
             value={password}
             onChangeText={setPassword}
             returnKeyType="go"
@@ -122,20 +126,24 @@ export default function ImportBackupScreen() {
             autoFocus
           />
           <Button title="Buka backup" onPress={decrypt} loading={busy} disabled={!password} />
-        </Card>
+        </View>
       )}
 
-      {items && (
-        <Card title="3. Pulihkan">
-          <Text style={[styles.body, { color: c.text }]}>
-            Backup berisi {items.length} akun. Di HP ini ada {localCount} akun.
-          </Text>
+      {contents && (
+        <View style={styles.block}>
+          <Txt size={12} weight={700} color={c.textFaint} style={styles.caps}>
+            3. PULIHKAN
+          </Txt>
+          <Txt size={15}>
+            Backup berisi {contents.entries.length} akun
+            {contents.profiles.length ? ` dalam ${contents.profiles.length} profil` : ''}. Di HP ini ada {localCount} akun.
+          </Txt>
           <Button title="Gabungkan" onPress={() => apply('merge')} loading={busy} disabled={busy} />
-          <Text style={[styles.hint, { color: c.textMuted }]}>
+          <Txt size={13} muted>
             Akun dari backup ditambahkan. Jika akun yang sama ada di keduanya, versi yang terakhir diubah yang dipakai.
-          </Text>
+          </Txt>
           <Button title="Timpa semua akun" variant="danger" onPress={confirmReplace} disabled={busy} />
-        </Card>
+        </View>
       )}
 
       {error && <Notice tone="error" text={error} />}
@@ -149,6 +157,6 @@ function formatDate(iso: string) {
 }
 
 const styles = StyleSheet.create({
-  body: { fontSize: 15, lineHeight: 22 },
-  hint: { fontSize: 13, lineHeight: 18 },
+  block: { gap: 12 },
+  caps: { marginLeft: 4, letterSpacing: 0.7 },
 });

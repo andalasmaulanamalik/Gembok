@@ -1,33 +1,24 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { spacing, useColors } from '@/theme';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { useColors } from '@/theme';
+import { Icon } from './Icon';
+import { Txt } from './Txt';
 
-type Props = { checked: boolean; onChange: (v: boolean) => void; label: string };
-
-export function Checkbox({ checked, onChange, label }: Props) {
+export function Checkbox({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
   const c = useColors();
   return (
-    <Pressable
-      style={styles.row}
-      onPress={() => onChange(!checked)}
-      accessibilityRole="checkbox"
-      accessibilityState={{ checked }}
-    >
-      <View
-        style={[
-          styles.box,
-          { borderColor: checked ? c.primary : c.border, backgroundColor: checked ? c.primary : 'transparent' },
-        ]}
-      >
-        {checked && <Text style={[styles.tick, { color: c.onPrimary }]}>✓</Text>}
+    <Pressable style={styles.row} onPress={() => onChange(!checked)} accessibilityRole="checkbox" accessibilityState={{ checked }}>
+      <View style={[styles.box, { borderColor: checked ? c.primary : c.chevron, backgroundColor: checked ? c.primary : 'transparent' }]}>
+        {checked && <Icon name="check" size={14} color={c.onPrimary} />}
       </View>
-      <Text style={[styles.label, { color: c.text }]}>{label}</Text>
+      <Txt size={14} style={styles.label}>
+        {label}
+      </Txt>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
-  box: { width: 22, height: 22, borderRadius: 6, borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
-  tick: { fontSize: 14, fontWeight: '700', lineHeight: 16 },
-  label: { flex: 1, fontSize: 15, lineHeight: 21 },
+  row: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingVertical: 2 },
+  box: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  label: { flex: 1 },
 });

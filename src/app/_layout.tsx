@@ -1,3 +1,12 @@
+import { JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono';
+import {
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/plus-jakarta-sans';
 import { allowScreenCaptureAsync, preventScreenCaptureAsync } from 'expo-screen-capture';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -20,6 +29,16 @@ export default function RootLayout() {
   const status = useVault((s) => s.status);
   const error = useVault((s) => s.error);
   const init = useVault((s) => s.init);
+  const [fontsLoaded, fontError] = useFonts({
+    PlusJakartaSans_400Regular,
+    PlusJakartaSans_500Medium,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
+    JetBrainsMono_500Medium,
+  });
+  // Font gagal dimuat → tetap jalan dengan font sistem.
+  const ready = fontsLoaded || !!fontError;
 
   useAutoLock();
 
@@ -33,10 +52,10 @@ export default function RootLayout() {
     return () => void allowScreenCaptureAsync('gembok');
   }, []);
 
-  if (status === 'loading' || status === 'error') {
+  if (!ready || status === 'loading' || status === 'error') {
     return (
-      <View style={[styles.center, { backgroundColor: c.background }]}>
-        {status === 'loading' ? (
+      <View style={[styles.center, { backgroundColor: c.bg }]}>
+        {status !== 'error' ? (
           <ActivityIndicator color={c.primary} />
         ) : (
           <Text style={{ color: c.danger, textAlign: 'center' }}>Gagal membuka database:{'\n'}{error}</Text>
@@ -55,8 +74,8 @@ export default function RootLayout() {
           return false;
         }}
       >
-        <StatusBar style="auto" />
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.background } }}>
+        <StatusBar style={status === 'locked' ? 'light' : 'auto'} />
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg } }}>
           {/* Hanya satu grup yang bisa diakses pada satu waktu, sesuai status vault. */}
           <Stack.Protected guard={status === 'unlocked'}>
             <Stack.Screen name="(vault)" />

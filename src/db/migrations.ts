@@ -25,6 +25,22 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    // Profil (Saya, Pacar, Ayah, …). Nama profil dienkripsi seperti entri.
+    // Entri lama dipindahkan ke profil "Saya" saat vault dibuka (butuh DEK).
+    version: 2,
+    up: async (db) => {
+      await db.execAsync(`
+        CREATE TABLE profiles (
+          id         TEXT PRIMARY KEY NOT NULL,
+          iv         TEXT NOT NULL,
+          data       TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

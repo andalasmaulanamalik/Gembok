@@ -1,47 +1,73 @@
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState, type ReactNode } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, Text, ToastAndroid, View } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Alert, Linking, Pressable, StyleSheet, ToastAndroid, View } from 'react-native';
+import { ProfileAvatar, ServiceAvatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
-import { HeaderButton } from '@/components/HeaderButton';
+import { Group, Row } from '@/components/Group';
+import { Icon } from '@/components/Icon';
+import { IconButton } from '@/components/IconButton';
 import { Screen } from '@/components/Screen';
+import { TopBar } from '@/components/TopBar';
+import { Txt } from '@/components/Txt';
+import type { ExtraField } from '@/db/entries';
 import { clipboardGuard } from '@/services/clipboard';
 import { DEFAULT_CLEAR_AFTER_MS } from '@/services/clipboardGuard';
 import { useVault } from '@/store/vault';
-import { radius, spacing, useColors } from '@/theme';
+import { PROFILE_PALETTE, radius, useColors } from '@/theme';
+import { passwordStrength } from '@/utils/passwordStrength';
 
 const CLEAR_SECONDS = DEFAULT_CLEAR_AFTER_MS / 1000;
+const mask = (s: string) => '•'.repeat(Math.min(Math.max(s.length, 8), 16));
+
+async function copy(label: string, value: string, sensitive: boolean) {
+  try {
+    await clipboardGuard.copy(value, { sensitive });
+    ToastAndroid.show(`${label} disalin · dihapus dalam ${CLEAR_SECONDS} detik`, ToastAndroid.SHORT);
+  } catch {
+    ToastAndroid.show('Gagal menyalin', ToastAndroid.SHORT);
+  }
+}
 
 export default function EntryDetailScreen() {
   const c = useColors();
   const { id } = useLocalSearchParams<{ id: string }>();
   const entry = useVault((s) => s.entries.find((e) => e.id === id));
+  const profile = useVault((s) => s.profiles.find((p) => p.id === entry?.profileId));
   const deleteEntry = useVault((s) => s.deleteEntry);
   const [showPassword, setShowPassword] = useState(false);
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
 
-  // Sembunyikan lagi password saat meninggalkan layar ini.
-  useFocusEffect(useCallback(() => () => setShowPassword(false), []));
+  // Sembunyikan lagi semua yang rahasia saat meninggalkan layar ini.
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        setShowPassword(false);
+        setRevealed({});
+      },
+      [],
+    ),
+  );
 
   if (!entry) {
     return (
-      <Screen centered withHeader>
-        <Text style={{ color: c.textMuted, textAlign: 'center' }}>Akun tidak ditemukan.</Text>
+      <Screen>
+        <TopBar />
+        <Txt muted center style={styles.missing}>
+          Akun tidak ditemukan.
+        </Txt>
       </Screen>
     );
   }
 
-  const copy = async (label: string, value: string, sensitive: boolean) => {
-    try {
-      await clipboardGuard.copy(value, { sensitive });
-      ToastAndroid.show(`${label} disalin · dihapus dalam ${CLEAR_SECONDS} detik`, ToastAndroid.SHORT);
-    } catch {
-      ToastAndroid.show('Gagal menyalin', ToastAndroid.SHORT);
-    }
-  };
+  const strength = entry.password ? passwordStrength(entry.password) : null;
+  const strong = strength && strength.score >= 3;
+  // Kartu password: biru tua di tema terang, permukaan gelap di tema gelap.
+  const card = c.primary === c.accent ? { bg: c.surface, border: c.border } : { bg: c.primary, border: c.primary };
 
   const openUrl = () => {
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(entry.url) ? entry.url : `https://${entry.url}`;
-    if (!/^https?:\/\//i.test(url)) return ToastAndroid.show('Hanya URL http/https yang bisa dibuka', ToastAndroid.SHORT);
-    Linking.openURL(url).catch(() => ToastAndroid.show('Tidak bisa membuka URL', ToastAndroid.SHORT));
+    if (!/^https?:\/\//i.test(url)) return ToastAndroid.show('Hanya alamat http/https yang bisa dibuka', ToastAndroid.SHORT);
+    Linking.openURL(url).catch(() => ToastAndroid.show('Tidak bisa membuka situs', ToastAndroid.SHORT));
   };
 
   const confirmDelete = () => {
@@ -62,96 +88,177 @@ export default function EntryDetailScreen() {
     ]);
   };
 
+  const extraRow = (x: ExtraField) => {
+    const shown = !x.secret || revealed[x.id];
+    return (
+      <Row
+        key={x.id}
+        title={shown ? x.value || '—' : mask(x.value)}
+        subtitle={x.label}
+        right={
+          <View style={styles.actions}>
+            {x.secret && (
+              <IconButton
+                icon={shown ? 'eye-off' : 'eye'}
+                label={shown ? `Sembunyikan ${x.label}` : `Tampilkan ${x.label}`}
+                variant="ghost"
+                size={40}
+                color={c.textMuted}
+                onPress={() => setRevealed((r) => ({ ...r, [x.id]: !r[x.id] }))}
+              />
+            )}
+            {!!x.value && (
+              <IconButton icon="copy" label={`Salin ${x.label}`} variant="ghost" size={40} color={c.text} onPress={() => copy(x.label, x.value, x.secret)} />
+            )}
+          </View>
+        }
+      />
+    );
+  };
+
   return (
-    <Screen withHeader>
-      <Stack.Screen
-        options={{
-          title: entry.title,
-          headerRight: () => (
-            <HeaderButton
-              title="Edit"
-              onPress={() => router.push({ pathname: '/entry/edit', params: { id: entry.id } })}
-            />
-          ),
-        }}
+    <Screen gap={18}>
+      <TopBar
+        right={
+          <IconButton icon="edit-2" label="Edit akun" onPress={() => router.push({ pathname: '/entry/edit', params: { id: entry.id } })} />
+        }
       />
 
-      <Field label="Username / email" empty={!entry.username}>
-        <Text style={[styles.value, { color: c.text }]} selectable>
-          {entry.username}
-        </Text>
-        <Action title="Salin" onPress={() => copy('Username', entry.username, false)} />
-      </Field>
+      <View style={styles.hero}>
+        <ServiceAvatar title={entry.title} size={56} />
+        <View style={styles.flex}>
+          <Txt size={24} weight={800} numberOfLines={2} style={styles.title}>
+            {entry.title}
+          </Txt>
+          {profile && (
+            <Pressable
+              onPress={() => router.push({ pathname: '/profile/[id]', params: { id: profile.id } })}
+              accessibilityRole="button"
+              accessibilityLabel={`Profil ${profile.name}`}
+              style={[styles.chip, { backgroundColor: PROFILE_PALETTE[profile.color].bg }]}
+            >
+              <ProfileAvatar name={profile.name} color={profile.color} size={20} />
+              <Txt size={12.5} weight={700} color={PROFILE_PALETTE[profile.color].fg}>
+                {profile.name}
+              </Txt>
+            </Pressable>
+          )}
+        </View>
+      </View>
 
-      <Field label="Password" empty={!entry.password}>
-        <Text style={[styles.value, styles.mono, { color: c.text }]}>
-          {showPassword ? entry.password : '•'.repeat(Math.min(Math.max(entry.password.length, 8), 16))}
-        </Text>
-        <Action
-          title={showPassword ? 'Sembunyikan' : 'Lihat'}
-          onPress={() => setShowPassword((v) => !v)}
-          accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-        />
-        <Action title="Salin" onPress={() => copy('Password', entry.password, true)} />
-      </Field>
+      <View style={[styles.passCard, { backgroundColor: card.bg, borderColor: card.border }]}>
+        <View style={styles.passHead}>
+          <Txt size={12} weight={700} color={c.lock.muted} style={styles.caps}>
+            PASSWORD
+          </Txt>
+          {strength && (
+            <View style={[styles.badge, { backgroundColor: strong ? 'rgba(46,179,116,0.18)' : 'rgba(224,165,38,0.18)' }]}>
+              <View style={[styles.dot, { backgroundColor: strong ? '#7CE0AE' : '#F2C66B' }]} />
+              <Txt size={12} weight={700} color={strong ? '#7CE0AE' : '#F2C66B'}>
+                {strength.label}
+              </Txt>
+            </View>
+          )}
+        </View>
+        <Txt size={20} mono color="#FFFFFF" selectable={showPassword} style={styles.passText}>
+          {entry.password ? (showPassword ? entry.password : mask(entry.password)) : '—'}
+        </Txt>
+        {!!entry.password && (
+          <View style={styles.passButtons}>
+            <View style={styles.flex}>
+              <Pressable
+                onPress={() => setShowPassword((v) => !v)}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                style={[styles.ghostBtn, { borderColor: 'rgba(255,255,255,0.18)' }]}
+              >
+                <Icon name={showPassword ? 'eye-off' : 'eye'} size={18} color="#FFFFFF" />
+                <Txt size={14} weight={700} color="#FFFFFF">
+                  {showPassword ? 'Sembunyikan' : 'Lihat'}
+                </Txt>
+              </Pressable>
+            </View>
+            <View style={styles.flex}>
+              <Pressable
+                onPress={() => copy('Password', entry.password, true)}
+                accessibilityRole="button"
+                accessibilityLabel="Salin password"
+                style={[styles.ghostBtn, { backgroundColor: c.accent, borderColor: c.accent }]}
+              >
+                <Icon name="copy" size={18} color={c.onAccent} />
+                <Txt size={14} weight={800} color={c.onAccent}>
+                  Salin
+                </Txt>
+              </Pressable>
+            </View>
+          </View>
+        )}
+      </View>
 
-      <Field label="URL" empty={!entry.url}>
-        <Text style={[styles.value, { color: c.text }]} numberOfLines={2}>
-          {entry.url}
-        </Text>
-        <Action title="Buka" onPress={openUrl} />
-      </Field>
+      <Group>
+        {!!entry.username && (
+          <Row
+            title={entry.username}
+            subtitle="Username / email"
+            right={<IconButton icon="copy" label="Salin username" variant="ghost" size={40} color={c.text} onPress={() => copy('Username', entry.username, false)} />}
+          />
+        )}
+        {entry.extras.map(extraRow)}
+        {!!entry.url && (
+          <Row
+            title={entry.url}
+            subtitle="Situs"
+            right={<IconButton icon="external-link" label="Buka situs" variant="ghost" size={40} color={c.text} onPress={openUrl} />}
+          />
+        )}
+        {!!entry.notes && (
+          <View style={styles.notes}>
+            <Txt size={13} muted>
+              Catatan
+            </Txt>
+            <Txt size={15} selectable>
+              {entry.notes}
+            </Txt>
+          </View>
+        )}
+        {!entry.username && !entry.url && !entry.notes && entry.extras.length === 0 && (
+          <View style={styles.notes}>
+            <Txt size={14} muted>
+              Tidak ada info lain. Ketuk ikon edit untuk menambahkan username, nomor telepon, atau catatan.
+            </Txt>
+          </View>
+        )}
+      </Group>
 
-      <Field label="Catatan" empty={!entry.notes}>
-        <Text style={[styles.value, { color: c.text }]} selectable>
-          {entry.notes}
-        </Text>
-      </Field>
-
-      <Text style={[styles.meta, { color: c.textMuted }]}>
-        Diperbarui {formatDate(entry.updatedAt)} · Dibuat {formatDate(entry.createdAt)}
-      </Text>
+      <Txt size={12.5} color={c.textFaint} center>
+        Diubah {formatDate(entry.updatedAt)} · Dibuat {formatDate(entry.createdAt)}
+      </Txt>
 
       <View style={styles.spacer} />
-      <Button title="Hapus akun" variant="danger" onPress={confirmDelete} />
+      <Button title="Hapus akun" icon="trash-2" variant="danger" onPress={confirmDelete} />
     </Screen>
   );
 }
 
-function Field({ label, empty, children }: { label: string; empty?: boolean; children: ReactNode }) {
-  const c = useColors();
-  return (
-    <View style={[styles.field, { backgroundColor: c.surface, borderColor: c.border }]}>
-      <Text style={[styles.label, { color: c.textMuted }]}>{label}</Text>
-      {empty ? (
-        <Text style={[styles.value, { color: c.textMuted }]}>—</Text>
-      ) : (
-        <View style={styles.fieldRow}>{children}</View>
-      )}
-    </View>
-  );
-}
-
-function Action({ title, onPress, accessibilityLabel }: { title: string; onPress: () => void; accessibilityLabel?: string }) {
-  const c = useColors();
-  return (
-    <Pressable onPress={onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title}>
-      <Text style={[styles.action, { color: c.primary }]}>{title}</Text>
-    </Pressable>
-  );
-}
-
 function formatDate(ts: number) {
-  return new Date(ts).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 const styles = StyleSheet.create({
-  field: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius, padding: spacing.md, gap: spacing.xs },
-  fieldRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  label: { fontSize: 13, fontWeight: '500' },
-  value: { flex: 1, fontSize: 16, lineHeight: 22 },
-  mono: { fontFamily: 'monospace', letterSpacing: 1 },
-  action: { fontSize: 15, fontWeight: '600' },
-  meta: { fontSize: 13, textAlign: 'center' },
+  flex: { flex: 1 },
+  missing: { marginTop: 40 },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  title: { letterSpacing: -0.3, lineHeight: 30 },
+  chip: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, paddingVertical: 3, paddingLeft: 4, paddingRight: 10, borderRadius: 999 },
+  passCard: { borderRadius: radius.xxl, borderWidth: 1, padding: 18, gap: 14 },
+  passHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  caps: { letterSpacing: 0.6 },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  passText: { letterSpacing: 2 },
+  passButtons: { flexDirection: 'row', gap: 10 },
+  ghostBtn: { height: 46, borderRadius: radius.md, borderWidth: 1.5, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  actions: { flexDirection: 'row', alignItems: 'center' },
+  notes: { padding: 14, gap: 4 },
   spacer: { flexGrow: 1 },
 });

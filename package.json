@@ -52,7 +52,8 @@
     "android": "expo run:android",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "test": "jest"
+    "test": "jest",
+    "build:apk": "expo prebuild --platform android --no-install && cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a && cd .. && mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/gembok-$npm_package_version-release.apk"
   },
   "private": true,
   "jest": {

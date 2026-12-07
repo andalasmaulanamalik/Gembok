@@ -42,3 +42,6 @@ yarn-error.*
 
 # Claude local settings
 .claude/settings.local.json
+
+# Kunci tanda tangan APK release (JANGAN di-commit; simpan cadangannya di tempat aman)
+/credentials

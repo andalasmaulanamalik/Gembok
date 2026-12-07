@@ -26,9 +26,17 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-sharing",
-      "expo-build-properties",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "useLegacyPackaging": true
+          }
+        }
+      ],
       "react-native-quick-crypto",
-      "expo-font"
+      "expo-font",
+      "./plugins/withReleaseSigning"
     ],
     "experiments": {
       "typedRoutes": true
